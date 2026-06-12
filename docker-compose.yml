@@ -1,0 +1,92 @@
+# =============================================================
+# Central Infrastructure Stack — Homelab Ecosystem
+# =============================================================
+# This stack creates the shared 'infra-net' network and runs
+# all core services: Nginx, PostgreSQL, Prometheus, Grafana, Loki.
+# Start this FIRST before any application stacks.
+# =============================================================
+
+services:
+  # ----- Nginx Reverse Proxy (Single Public Entry Point) -----
+  nginx:
+    build: ./nginx
+    container_name: central-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ----- PostgreSQL (Shared Database Engine) -----
+  postgres:
+    image: postgres:16-alpine
+    container_name: shared-postgres
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ----- Prometheus (Metrics Collection) -----
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    container_name: shared-prometheus
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  # ----- Grafana (Dashboards & Visualization) -----
+  grafana:
+    image: grafana/grafana:10.4.1
+    container_name: shared-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # ----- Loki (Log Aggregation) -----
+  loki:
+    image: grafana/loki:2.9.2
+    container_name: shared-loki
+    command: -config.file=/etc/loki/local-config.yaml
+    restart: unless-stopped
+
+  # ----- Promtail (Log Collector) -----
+  promtail:
+    image: grafana/promtail:2.9.2
+    container_name: shared-promtail
+    user: "0:0"
+    volumes:
+      - ./promtail/promtail-config.yml:/etc/promtail/promtail-config.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: -config.file=/etc/promtail/promtail-config.yml
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  default:
+    name: infra-net
+    driver: bridge
